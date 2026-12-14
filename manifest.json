@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "dleadman.voice-references",
   "name": "Voice References",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "dleadmanps",
   "description": "Popup of numbered reference images from the voice-references MCP server; pick them by voice or click",
   "kinds": ["panel"],

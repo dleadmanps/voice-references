@@ -122,3 +122,11 @@ def test_image_hash_matches_resized_copies():
 def test_pages_requires_urls():
     with pytest.raises(ValueError):
         vr.do_pages("x", [])
+
+
+def test_server_builds_and_lists_tools():
+    import asyncio
+    server = vr.build_server()
+    tools = asyncio.run(server.list_tools())
+    names = {getattr(t, "name", None) for t in (tools.tools if hasattr(tools, "tools") else tools)}
+    assert {"show_references_from_pages", "search_references", "save_references", "close_references"} <= names

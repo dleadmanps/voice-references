@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#   "mcp>=1.2",
+#   "mcp>=1.2,<3",
 #   "httpx>=0.27",
 #   "pillow>=10",
 # ]
@@ -674,9 +674,12 @@ def do_close() -> None:
 
 
 def build_server():
-    from mcp.server.fastmcp import FastMCP
+    try:  # mcp 2.x
+        from mcp.server.mcpserver import MCPServer
+    except ImportError:  # mcp 1.x
+        from mcp.server.fastmcp import FastMCP as MCPServer
 
-    mcp = FastMCP("voice-references")
+    mcp = MCPServer("voice-references")
 
     def shown(out: dict, retry: str) -> str:
         st = out["state"]
