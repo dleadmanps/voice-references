@@ -9,7 +9,7 @@
       "name": "voice-references",
       "source": "./",
       "description": "Voice-driven reference image search with a pick-by-number popup.",
-      "version": "0.2.1"
+      "version": "0.2.2"
     }
   ]
 }

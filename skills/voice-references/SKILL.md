@@ -10,6 +10,19 @@ the terminal), so messages arrive as natural speech. When they name something
 that exists in real life as inspiration for what you are making, get references
 before designing.
 
+## References come first
+
+When a message names a real reference, **the reference popup is your first
+action**, before you create, model, generate, write or change anything for that
+request: no files, scenes, assets, code or tool runs that produce the work.
+Planning in your head is fine; building is not. Show the references, ask for
+picks, and stop. Only after the user has picked (or said "skip references" / "no
+references") do you start creating, using their picks.
+
+This applies mid-task too: if the user names a new real reference while you are
+already building ("make the houses like the ones in Skyrim"), pause the build,
+show the popup, wait for picks, then continue.
+
 ## When to search
 
 Search when the message names a **real, specific** thing as a look or
