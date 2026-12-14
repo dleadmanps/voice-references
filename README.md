@@ -26,7 +26,7 @@ ones I clicked."
 | Part | What it is |
 |---|---|
 | `skills/voice-references/` | Claude Code skill: when to search (real, named things), how to ask for and save picks |
-| `server/voice_references.py` | MCP server (Python, run with `uv`): `search_references`, `save_references`, `close_references`, `reference_status` |
+| `server/voice_references.py` | MCP server (Python, run with `uv`): `show_references_from_pages`, `search_references`, `save_references`, `close_references`, `reference_status` |
 | `manifest.json`, `Popup.qml`, `Model.js` | [Omarchy](https://omarchy.org) shell plugin: the picker popup |
 
 The server and popup talk through `$XDG_RUNTIME_DIR/voice-references/state.json`
@@ -50,21 +50,30 @@ omarchy plugin enable dleadman.voice-references
 
 Restart Claude Code after installing.
 
-### Image search provider
+### Where images come from (no API key needed)
 
-- **Brave Search** (recommended): real web results. Get an API key at
-  <https://api-dashboard.search.brave.com/>, then:
+1. **Your agent's own web search** (default). The agent searches the web as it
+   normally does, such as Claude Code's built-in WebSearch, and hands the best
+   result pages to `show_references_from_pages`. The server reads each page's
+   preview image and its largest pictures, skips icons and logos, and removes
+   near-duplicates. This gives the best results for characters, films and games.
+2. **Wikimedia Commons + Openverse** (`search_references`). These are image
+   libraries with openly licensed photos. They're used when the agent has no web
+   search, and for plain real-world subjects such as animals, buildings, vehicles
+   and historical objects.
+3. **Brave Image Search** (optional). If you'd rather use a real image-search
+   API, get a key at <https://api-dashboard.search.brave.com/> and:
 
-  ```bash
-  mkdir -p ~/.config/voice-references
-  printf '{"brave_api_key": "YOUR_KEY"}\n' > ~/.config/voice-references/config.json
-  chmod 600 ~/.config/voice-references/config.json
-  ```
+   ```bash
+   mkdir -p ~/.config/voice-references
+   printf '{"brave_api_key": "YOUR_KEY"}\n' > ~/.config/voice-references/config.json
+   chmod 600 ~/.config/voice-references/config.json
+   ```
 
-  `BRAVE_API_KEY` in the environment works too. `"safesearch"` can be
-  `"strict"` (default), `"moderate"` or `"off"`.
-- **Openverse** (fallback, no key): openly licensed images. Good for real-world
-  subjects; thin for pop culture.
+   `search_references` then uses Brave. `"safesearch"` can be `"strict"`
+   (default), `"moderate"` or `"off"`.
+
+Some sites refuse automated requests. Those pages are skipped and reported.
 
 ## Saved files
 
@@ -94,6 +103,7 @@ node tests/model.test.mjs
 uv run --with pytest --with httpx --with pillow --with mcp pytest -q tests
 
 # Try the server by hand
+uv run --script server/voice_references.py pages "Darth Vader" https://en.wikipedia.org/wiki/Darth_Vader
 uv run --script server/voice_references.py search "samurai armor" "samurai helmet"
 uv run --script server/voice_references.py save ~/some/project "1, 3"
 ```

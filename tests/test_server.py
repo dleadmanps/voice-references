@@ -90,3 +90,35 @@ def test_save_rejects_unknown_numbers(tmp_path, monkeypatch):
                     "thumb": "", "result": {}}]})
     with pytest.raises(ValueError, match="No image numbered 5"):
         vr.do_save([5], str(tmp_path))
+
+
+def test_page_parser_prefers_og_image_and_skips_icons():
+    p = vr._PageImages()
+    p.feed(
+        '<html><head><title>Vader - Wiki</title><meta property="og:image" content="/img/main.jpg">'
+        '</head><body><img src="/logo.png" width="300"><img src="/tiny.jpg" width="40" height="40">'
+        '<img src="/a.jpg" srcset="/a-320.jpg 320w, /a-1280.jpg 1280w"><img src="data:image/png;base64,xx">'
+        "</body></html>"
+    )
+    assert p.title == "Vader - Wiki"
+    assert p.meta == ["/img/main.jpg"]
+    assert [src for _, src, _ in p.imgs] == ["/a-1280.jpg"]
+
+
+def test_image_hash_matches_resized_copies():
+    big = Image.new("RGB", (400, 300))
+    for x in range(400):
+        for y in range(300):
+            big.putpixel((x, y), (x % 256, y % 256, (x * y) % 256))
+    def enc(im):
+        b = io.BytesIO(); im.save(b, "JPEG"); return b.getvalue()
+    h1 = vr.image_hash(enc(big))
+    h2 = vr.image_hash(enc(big.resize((200, 150))))
+    other = vr.image_hash(enc(Image.new("RGB", (400, 300), "white").rotate(45)))
+    assert vr.is_duplicate(h2, [h1])
+    assert not vr.is_duplicate(other, [h1]) or h1 == other
+
+
+def test_pages_requires_urls():
+    with pytest.raises(ValueError):
+        vr.do_pages("x", [])

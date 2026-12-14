@@ -1,6 +1,6 @@
 {
   "name": "voice-references",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Say a real thing you want as inspiration and get numbered reference images in a popup; pick them by voice and they're saved to your project.",
   "author": {
     "name": "dleadmanps"

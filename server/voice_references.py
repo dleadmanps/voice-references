@@ -19,6 +19,7 @@ to copy the originals into the project's `references/` folder with a manifest.
 
 from __future__ import annotations
 
+import html.parser
 import io
 import ipaddress
 import json
@@ -28,7 +29,7 @@ import socket
 import time
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from PIL import Image
@@ -172,6 +173,23 @@ def verify_image(data: bytes) -> tuple[str, int, int]:
     return ALLOWED_FORMATS[fmt], w, h
 
 
+def image_hash(data: bytes) -> int:
+    """64-bit difference hash: near-identical pictures (resizes, recompressions) hash alike."""
+    with Image.open(io.BytesIO(data)) as im:
+        im.seek(0)
+        small = im.convert("L").resize((9, 8))
+    px = list(small.tobytes())
+    bits = 0
+    for row in range(8):
+        for col in range(8):
+            bits = (bits << 1) | (px[row * 9 + col] > px[row * 9 + col + 1])
+    return bits
+
+
+def is_duplicate(h: int, seen: list[int], distance: int = 6) -> bool:
+    return any(bin(h ^ other).count("1") <= distance for other in seen)
+
+
 def make_thumbnail(data: bytes, dest: Path) -> tuple[int, int]:
     """Re-encode to a bounded JPEG; the popup only ever loads these local files."""
     with Image.open(io.BytesIO(data)) as im:
@@ -224,6 +242,145 @@ def brave_search(client: httpx.Client, key: str, query: str, count: int, safesea
             )
         )
     return out
+
+
+COMMONS_URL = "https://commons.wikimedia.org/w/api.php"
+
+
+def commons_search(client: httpx.Client, query: str, count: int) -> list[Result]:
+    r = client.get(
+        COMMONS_URL,
+        params={
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": f"{query} filetype:bitmap",
+            "gsrnamespace": 6,
+            "gsrlimit": min(max(count, 1), 30),
+            "prop": "imageinfo",
+            "iiprop": "url|size|extmetadata",
+            "iiurlwidth": THUMB_EDGE,
+        },
+    )
+    r.raise_for_status()
+    pages = sorted(((r.json().get("query") or {}).get("pages") or {}).values(), key=lambda p: p.get("index", 0))
+    out = []
+    for page in pages:
+        info = (page.get("imageinfo") or [{}])[0]
+        if not info.get("url"):
+            continue
+        meta = info.get("extmetadata") or {}
+        title = re.sub(r"^File:|\.[a-zA-Z0-9]+$", "", page.get("title") or "")
+        out.append(
+            Result(
+                title=clean_text(title),
+                image_url=info["url"],
+                thumb_url=info.get("thumburl") or info["url"],
+                page_url=info.get("descriptionurl") or "",
+                source="Wikimedia Commons",
+                provider="wikimedia",
+                query=query,
+                license=clean_text((meta.get("LicenseShortName") or {}).get("value"), 40),
+                creator=clean_text((meta.get("Artist") or {}).get("value"), 80),
+            )
+        )
+    return out
+
+
+# ---------------------------------------------------------------- images from web pages
+
+
+MAX_PAGE_BYTES = 3 * 1024 * 1024
+MIN_EDGE = 200  # smaller than this is an icon, a logo or a button
+SKIP_IMAGE = re.compile(r"(sprite|logo|icon|avatar|favicon|badge|button|pixel|spacer|blank|placeholder|emoji)", re.I)
+
+
+class _PageImages(html.parser.HTMLParser):
+    """Collects the images a page itself calls its main ones, best first."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.meta: list[str] = []
+        self.imgs: list[tuple[int, str, str]] = []
+        self._in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "meta":
+            key = (a.get("property") or a.get("name") or "").lower()
+            if key in ("og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src"):
+                if a.get("content"):
+                    self.meta.append(a["content"])
+            if key == "og:title" and a.get("content") and not self.title:
+                self.title = a["content"]
+        elif tag == "link" and "image_src" in a.get("rel", "") and a.get("href"):
+            self.meta.append(a["href"])
+        elif tag == "img":
+            src = a.get("data-src") or a.get("data-original") or a.get("src") or ""
+            srcset = a.get("srcset") or a.get("data-srcset") or ""
+            if srcset:
+                # The widest candidate of a srcset.
+                best, best_w = "", 0
+                for part in srcset.split(","):
+                    bits = part.strip().split()
+                    if not bits:
+                        continue
+                    w = int(re.sub(r"\D", "", bits[1]) or 0) if len(bits) > 1 and bits[1].endswith("w") else 0
+                    if w >= best_w:
+                        best, best_w = bits[0], w
+                src = best or src
+            if not src or src.startswith("data:") or SKIP_IMAGE.search(src) or SKIP_IMAGE.search(a.get("class", "")):
+                return
+            try:
+                w = int(re.sub(r"\D", "", a.get("width", "")) or 0)
+                h = int(re.sub(r"\D", "", a.get("height", "")) or 0)
+            except ValueError:
+                w = h = 0
+            if (w and w < MIN_EDGE) or (h and h < MIN_EDGE):
+                return
+            self.imgs.append((w * h, src, a.get("alt", "")))
+        elif tag == "title":
+            self._in_title = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title and not self.title:
+            self.title = data
+
+
+def page_images(client: httpx.Client, url: str, per_page: int) -> tuple[str, list[tuple[str, str]]]:
+    """Return (page title, [(image URL, alt)]) for a web page, main image first."""
+    if not is_public_http_url(url):
+        raise ValueError("not a public http(s) URL")
+    with client.stream("GET", url, follow_redirects=True, headers={"Accept": "text/html,*/*;q=0.5"}) as r:
+        r.raise_for_status()
+        final = str(r.url)
+        ctype = r.headers.get("content-type", "")
+        buf = bytearray()
+        for chunk in r.iter_bytes():
+            buf.extend(chunk)
+            if len(buf) > MAX_PAGE_BYTES:
+                break
+    if ctype.startswith("image/"):
+        return "", [(final, "")]
+    parser = _PageImages()
+    parser.feed(buf.decode(r.encoding or "utf-8", errors="replace"))
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    sized = sorted(parser.imgs, key=lambda t: -t[0])
+    for src, alt in [(m, "") for m in parser.meta] + [(s, alt) for _, s, alt in sized]:
+        absolute = urljoin(final, src.strip())
+        if absolute in seen or not absolute.startswith(("http://", "https://")):
+            continue
+        seen.add(absolute)
+        found.append((absolute, alt))
+        if len(found) >= per_page:
+            break
+    return clean_text(parser.title, 120), found
 
 
 def openverse_search(client: httpx.Client, query: str, count: int) -> list[Result]:
@@ -294,60 +451,43 @@ def http_client() -> httpx.Client:
     return httpx.Client(timeout=TIMEOUT, headers={"User-Agent": USER_AGENT})
 
 
-def do_search(subject: str, queries: list[str], count: int, provider: str = "auto") -> dict:
-    subject = clean_text(subject, 80) or "reference"
-    queries = [clean_text(q, 120) for q in queries if clean_text(q, 120)] or [subject]
-    count = min(max(int(count), 1), MAX_RESULTS)
-    cfg = load_config()
-    key = cfg.get("brave_api_key", "")
-    safesearch = cfg.get("safesearch", "strict")
-    if provider == "auto":
-        provider = "brave" if key else "openverse"
-    if provider == "brave" and not key:
-        raise ValueError(
-            "No Brave API key. Put it in ~/.config/voice-references/config.json as "
-            '{"brave_api_key": "..."} or set BRAVE_API_KEY.'
-        )
+def build_session(
+    client: httpx.Client, subject: str, queries: list[str], provider: str, pools: list[list[Result]], count: int
+) -> dict:
+    """Download, check and number the candidates, then show them in the popup."""
+    candidates: list[Result] = []
+    seen: set[str] = set()
+    # Interleave the pools so each query or page is represented; dedupe by image URL.
+    for i in range(max((len(p) for p in pools), default=0)):
+        for p in pools:
+            if i < len(p) and p[i].image_url not in seen:
+                seen.add(p[i].image_url)
+                candidates.append(p[i])
 
-    per_query = max(1, -(-count // len(queries)))
-    notes: list[str] = []
-    pools: list[list[Result]] = []
-    with http_client() as client:
-        for q in queries:
-            try:
-                if provider == "brave":
-                    pools.append(brave_search(client, key, q, per_query + 4, safesearch))
-                else:
-                    pools.append(openverse_search(client, q, per_query + 4))
-            except httpx.HTTPError as e:
-                notes.append(f"search failed for '{q}': {e.__class__.__name__}")
-                pools.append([])
-
-        # Interleave the queries so each one is represented, dedupe by image URL.
-        candidates: list[Result] = []
-        seen: set[str] = set()
-        for i in range(max((len(p) for p in pools), default=0)):
-            for p in pools:
-                if i < len(p) and p[i].image_url not in seen:
-                    seen.add(p[i].image_url)
-                    candidates.append(p[i])
-
-        session = time.strftime("%Y%m%d-%H%M%S") + f"-{slugify(subject, 24)}"
-        sdir = cache_dir() / "sessions" / session
-        sdir.mkdir(parents=True, exist_ok=True)
-        items: list[Item] = []
-        for res in candidates:
-            if len(items) >= count:
-                break
-            n = len(items) + 1
-            try:
-                data = fetch_bytes(client, res.thumb_url, MAX_THUMB_BYTES)
-                verify_image(data)
-                thumb = sdir / f"{n:02d}.jpg"
-                make_thumbnail(data, thumb)
-            except Exception:  # noqa: BLE001 - a broken result is skipped, not fatal
+    session = time.strftime("%Y%m%d-%H%M%S") + f"-{slugify(subject, 24)}"
+    sdir = cache_dir() / "sessions" / session
+    sdir.mkdir(parents=True, exist_ok=True)
+    items: list[Item] = []
+    hashes: list[int] = []
+    for res in candidates:
+        if len(items) >= count:
+            break
+        n = len(items) + 1
+        try:
+            limit = MAX_THUMB_BYTES if res.thumb_url != res.image_url else MAX_IMAGE_BYTES
+            data = fetch_bytes(client, res.thumb_url, limit)
+            _, w, h = verify_image(data)
+            if min(w, h) < MIN_EDGE and res.provider == "web":
                 continue
-            items.append(Item(n=n, title=res.title, source=res.source, thumb=str(thumb), result=asdict(res)))
+            h64 = image_hash(data)
+            if is_duplicate(h64, hashes):
+                continue
+            hashes.append(h64)
+            thumb = sdir / f"{n:02d}.jpg"
+            make_thumbnail(data, thumb)
+        except Exception:  # noqa: BLE001 - a broken result is skipped, not fatal
+            continue
+        items.append(Item(n=n, title=res.title, source=res.source, thumb=str(thumb), result=asdict(res)))
 
     state = {
         "version": 1,
@@ -362,6 +502,95 @@ def do_search(subject: str, queries: list[str], count: int, provider: str = "aut
     }
     (sdir / "results.json").write_text(json.dumps(state, indent=1))
     write_state(state)
+    return state
+
+
+def do_search(subject: str, queries: list[str], count: int, provider: str = "auto") -> dict:
+    subject = clean_text(subject, 80) or "reference"
+    queries = [clean_text(q, 120) for q in queries if clean_text(q, 120)] or [subject]
+    count = min(max(int(count), 1), MAX_RESULTS)
+    cfg = load_config()
+    key = cfg.get("brave_api_key", "")
+    safesearch = cfg.get("safesearch", "strict")
+    if provider == "auto":
+        provider = "brave" if key else "wikimedia+openverse"
+    if provider == "brave" and not key:
+        raise ValueError(
+            "No Brave API key. Put it in ~/.config/voice-references/config.json as "
+            '{"brave_api_key": "..."} or set BRAVE_API_KEY.'
+        )
+    sources = {
+        "brave": ["brave"],
+        "wikimedia": ["wikimedia"],
+        "openverse": ["openverse"],
+        "wikimedia+openverse": ["wikimedia", "openverse"],
+    }.get(provider)
+    if not sources:
+        raise ValueError("provider must be auto, brave, wikimedia, openverse or wikimedia+openverse")
+
+    per_query = max(1, -(-count // (len(queries) * len(sources))))
+    notes: list[str] = []
+    pools: list[list[Result]] = []
+    with http_client() as client:
+        for q in queries:
+            for src in sources:
+                try:
+                    if src == "brave":
+                        pools.append(brave_search(client, key, q, per_query + 4, safesearch))
+                    elif src == "wikimedia":
+                        pools.append(commons_search(client, q, per_query + 4))
+                    else:
+                        pools.append(openverse_search(client, q, per_query + 4))
+                except httpx.HTTPError as e:
+                    notes.append(f"{src} search failed for '{q}': {e.__class__.__name__}")
+        state = build_session(client, subject, queries, provider, pools, count)
+    return {"state": state, "notes": notes}
+
+
+def do_pages(subject: str, pages: list, count: int = 12, per_page: int = 3) -> dict:
+    """Show the main images of web pages the agent's own web search found."""
+    subject = clean_text(subject, 80) or "reference"
+    count = min(max(int(count), 1), MAX_RESULTS)
+    per_page = min(max(int(per_page), 1), 6)
+    entries: list[tuple[str, str]] = []
+    for p in pages[:20]:
+        if isinstance(p, dict):
+            url, title = str(p.get("url") or ""), clean_text(p.get("title"))
+        else:
+            url, title = str(p), ""
+        if url:
+            entries.append((url.strip(), title))
+    if not entries:
+        raise ValueError("Give at least one page URL from your web search.")
+
+    notes: list[str] = []
+    pools: list[list[Result]] = []
+    with http_client() as client:
+        for url, title in entries:
+            try:
+                page_title, images = page_images(client, url, per_page)
+            except Exception as e:  # noqa: BLE001 - one unreadable page shouldn't stop the rest
+                notes.append(f"couldn't read {urlparse(url).hostname}: {e.__class__.__name__}")
+                continue
+            if not images:
+                notes.append(f"no images found on {urlparse(url).hostname}")
+                continue
+            host = (urlparse(url).hostname or "").removeprefix("www.")
+            pools.append(
+                [
+                    Result(
+                        title=clean_text(alt) or title or page_title or subject,
+                        image_url=img,
+                        thumb_url=img,
+                        page_url=url,
+                        source=clean_text(host, 80),
+                        provider="web",
+                        query=subject,
+                    )
+                    for img, alt in images
+                ]
+            )
+        state = build_session(client, subject, [subject], "web", pools, count)
     return {"state": state, "notes": notes}
 
 
@@ -449,27 +678,42 @@ def build_server():
 
     mcp = FastMCP("voice-references")
 
-    @mcp.tool()
-    def search_references(subject: str, queries: list[str] | None = None, count: int = 12, provider: str = "auto") -> str:
-        """Search the web for reference images and show them, numbered, in a popup on the user's screen.
-
-        Call this when the user names something real (a character, film, vehicle, building, creature,
-        art style, product) as inspiration. `subject` is a short label for the set ("Darth Vader").
-        `queries` are 1-4 specific image searches that cover what they meant ("Darth Vader helmet",
-        "Darth Vader full costume"). `count` is how many images to show (1-20). `provider` is
-        "auto" (Brave if a key is configured, else Openverse), "brave" or "openverse".
-        Then ask the user which numbers to use and wait for their reply.
-        """
-        out = do_search(subject, queries or [subject], count, provider)
+    def shown(out: dict, retry: str) -> str:
         st = out["state"]
         if not st["items"]:
-            return "No usable images came back. Try different queries." + "".join("\n- " + n for n in out["notes"])
+            return f"No usable images came back. {retry}" + "".join("\n- " + n for n in out["notes"])
         lines = [f"Showing {len(st['items'])} references for '{st['subject']}' (via {st['provider']}) in the popup:"]
         for i in st["items"]:
             lines.append(f"{i['n']}. {i['title'] or '(untitled)'} — {i['source']}")
         lines += ["", "Ask the user which numbers to keep (they may also click them in the popup)."]
         lines += [f"note: {n}" for n in out["notes"]]
         return "\n".join(lines)
+
+    @mcp.tool()
+    def show_references_from_pages(subject: str, pages: list[str], count: int = 12, per_page: int = 3) -> str:
+        """Show the main images of web pages, numbered, in a popup on the user's screen. The default way in.
+
+        Use your own web search first ("Darth Vader helmet reference", "Darth Vader costume"), then
+        pass the 4-10 most promising result URLs here: wiki and fandom pages, museum and collection
+        pages, articles, galleries, product pages. Direct image URLs work too. The server reads each
+        page's preview image (og:image) and its largest pictures, skipping icons and logos.
+        `subject` is a short label for the set ("Darth Vader"); `count` is how many to show (1-20);
+        `per_page` caps images taken from one page (1-6). Then ask which numbers to use and wait.
+        """
+        return shown(do_pages(subject, pages, count, per_page), "Search again and pass other pages.")
+
+    @mcp.tool()
+    def search_references(subject: str, queries: list[str] | None = None, count: int = 12, provider: str = "auto") -> str:
+        """Search image libraries directly and show the results, numbered, in a popup on the user's screen.
+
+        Use this when you have no web search of your own, or for real-world subjects where openly
+        licensed photos are best (animals, buildings, vehicles, historical objects). `subject` is a
+        short label ("Samurai armor"); `queries` are 1-4 specific searches. `count` is 1-20.
+        `provider`: "auto" (Brave if the user configured a key, else Wikimedia Commons + Openverse,
+        which need no key), "brave", "wikimedia", "openverse" or "wikimedia+openverse".
+        Then ask the user which numbers to use and wait for their reply.
+        """
+        return shown(do_search(subject, queries or [subject], count, provider), "Try different queries.")
 
     @mcp.tool()
     def save_references(project_dir: str, picks: list[int] | None = None, label: str | None = None) -> str:
@@ -521,6 +765,9 @@ def main() -> None:
     args = sys.argv[1:]
     if args[:1] == ["search"] and len(args) >= 2:
         out = do_search(args[1], args[2:] or [args[1]], 12)
+        print(json.dumps({"items": len(out["state"]["items"]), "notes": out["notes"]}, indent=1))
+    elif args[:1] == ["pages"] and len(args) >= 3:
+        out = do_pages(args[1], args[2:])
         print(json.dumps({"items": len(out["state"]["items"]), "notes": out["notes"]}, indent=1))
     elif args[:1] == ["save"] and len(args) >= 3:
         print(json.dumps(do_save(args[2], args[1]), indent=1))

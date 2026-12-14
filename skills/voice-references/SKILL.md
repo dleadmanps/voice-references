@@ -23,33 +23,40 @@ line instead of searching.
 
 ## How
 
-1. Call `search_references` with:
+1. **Find pages with your own web search** (the agent's built-in search, e.g.
+   Claude Code's WebSearch). Run 1–3 searches that cover what they meant:
+   `"Darth Vader helmet reference"`, `"Darth Vader full costume"`. For a mix
+   ("Vader but samurai"), search each side.
+2. Call `show_references_from_pages` with:
    - `subject`: short label for the set ("Darth Vader").
-   - `queries`: 1–4 concrete image searches covering what they meant, e.g.
-     `["Darth Vader helmet", "Darth Vader full costume", "Darth Vader cape silhouette"]`.
-     Combine subjects only when they asked for a mix ("Vader but samurai") —
-     then run one query per side so both show up.
+   - `pages`: the 4–10 most promising result URLs — wiki and fandom pages,
+     museum and collection pages, articles, galleries, product pages. Skip
+     shopping-search, social and login pages.
    - `count`: 8–12 by default.
-2. Reply in one or two short lines: how many are showing and ask which numbers
+   If you have **no web search tool**, or the subject is a plain real-world thing
+   where openly licensed photos are best (animals, buildings, vehicles, historic
+   objects), call `search_references` instead with `subject` and 1–4 `queries`.
+   It needs no key (Wikimedia Commons + Openverse; Brave if the user set one up).
+3. Reply in one or two short lines: how many are showing and ask which numbers
    to use. **Then stop and wait.** The popup stays up and doesn't take focus, so
-   their dictated answer comes back to you as the next message.
-3. When they answer with numbers ("one, two and four", "the first three",
+   their dictated answer comes back to you as the next message. If few images
+   came back, say so and offer to search again.
+4. When they answer with numbers ("one, two and four", "the first three",
    "1 2 4", "the ones I clicked"), call `save_references` with
    `project_dir` = the current project root and `picks` = the numbers (or no
    picks for the clicked ones). Convert spoken numbers and ranges yourself
    ("first three" → [1, 2, 3]). If they want different images ("none, try darker
-   armor"), call `search_references` again with new queries. To drop the popup,
-   call `close_references`.
-4. Use the saved files: `Read` the images to actually look at them before you
+   armor"), search again. To drop the popup, call `close_references`.
+5. Use the saved files: `Read` the images to actually look at them before you
    model, texture or describe anything from them. `references.json` beside them
    lists each image's source page and license.
 
 ## Notes
 
-- Results come from Brave Image Search when a key is configured, otherwise
-  Openverse (openly licensed, thinner for pop culture). If a search says there is
-  no key, tell the user how to add one (see the project README) and continue
-  with Openverse.
+- Nothing needs an API key. Pages from your web search give the best results
+  for pop culture; Wikimedia Commons and Openverse give openly licensed photos.
+  Brave Image Search is an optional extra the user can configure.
+- Some sites refuse automated requests; the tool skips them and says so.
 - References are for inspiration. If the work will be published or sold, don't
   reproduce a copyrighted character or design one-to-one (and don't feed one
   straight into an image-to-3D tool); take shapes, mood and materials and make
