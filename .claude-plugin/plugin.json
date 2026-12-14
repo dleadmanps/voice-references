@@ -1,0 +1,32 @@
+{
+  "name": "voice-references",
+  "version": "0.1.0",
+  "description": "Say a real thing you want as inspiration and get numbered reference images in a popup; pick them by voice and they're saved to your project.",
+  "author": {
+    "name": "dleadmanps"
+  },
+  "homepage": "https://github.com/dleadmanps/voice-references",
+  "repository": "https://github.com/dleadmanps/voice-references",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "references",
+    "images",
+    "dictation",
+    "voice",
+    "superwhisper",
+    "omarchy",
+    "gamedev",
+    "brave-search"
+  ],
+  "mcpServers": {
+    "voice-references": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "--script",
+        "${CLAUDE_PLUGIN_ROOT}/server/voice_references.py"
+      ]
+    }
+  }
+}

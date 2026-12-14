@@ -1,0 +1,15 @@
+{
+  "name": "voice-references",
+  "description": "Voice-driven reference image search: name something real, pick images by number.",
+  "owner": {
+    "name": "dleadmanps"
+  },
+  "plugins": [
+    {
+      "name": "voice-references",
+      "source": "./",
+      "description": "Voice-driven reference image search with a pick-by-number popup.",
+      "version": "0.1.0"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "title": "References: %1",
+  "hint": "Say which numbers to use, or click them",
+  "hint.clicked": "Picked %1 — say \"use the ones I clicked\""
+}
